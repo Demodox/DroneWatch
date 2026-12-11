@@ -2,6 +2,10 @@
 
 A context-aware drone surveillance prototype that analyzes video, detects and tracks objects, maintains temporal context, evaluates security rules, and answers questions about analyzed videos.
 
+Live Application: https://dronewatch.streamlit.app/
+
+GitHub Repository: https://github.com/Demodox/DroneWatch
+
 ## 1. Features
 
 - **Video processing:** Extracts timestamped frames using OpenCV.
