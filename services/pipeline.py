@@ -1,6 +1,8 @@
 
 from uuid import uuid4
 
+from groq import RateLimitError
+
 from config.settings import (
     FRAME_DIR,
     FRAME_INTERVAL_SECONDS,
@@ -21,8 +23,8 @@ from database.repository import save_analysis
 from telemetry.simulator import DroneTelemetrySimulator
 
 
-# Run Groq on the first frame and then every 4th frame.
-GROQ_ANALYSIS_INTERVAL = 4
+# Run Groq on the first frame and then every 8th frame.
+GROQ_ANALYSIS_INTERVAL = 8
 
 
 def analyze_video(
@@ -43,7 +45,19 @@ def analyze_video(
     if not frames:
         raise ValueError("No frames were extracted from the video.")
 
-    analyzer = GroqVisionAnalyzer()
+    # Groq is optional: its failure must not stop video processing.
+    analyzer = None
+    groq_available = True
+    groq_status = "available"
+    groq_warning = None
+
+    try:
+        analyzer = GroqVisionAnalyzer()
+    except Exception:
+        groq_available = False
+        groq_status = "unavailable"
+        groq_warning = "Groq could not be initialized."
+
     detector = YOLOByteTrackDetector()
     zone_manager = ZoneManager()
     telemetry_simulator = DroneTelemetrySimulator()
@@ -56,8 +70,9 @@ def analyze_video(
 
     total = len(frames)
 
-    # Keep the most recent Groq scene description.
-    last_scene_description = "Scene analysis is not yet available."
+    last_scene_description = (
+        "AI scene analysis is unavailable for this frame."
+    )
 
     for index, frame in enumerate(frames, start=1):
 
@@ -73,18 +88,38 @@ def analyze_video(
         for obj in objects:
             obj.zone = zone_manager.get_zone(obj.bbox)
 
-        # 4. Run Groq selectively to reduce API usage.
-        scene_analysis_performed = (
+        # 4. Run Groq selectively.
+        scheduled_for_analysis = (
             (index - 1) % GROQ_ANALYSIS_INTERVAL == 0
         )
 
-        if scene_analysis_performed:
-            last_scene_description = analyzer.analyze(
-                frame.image_path,
-                frame.timestamp_seconds,
-            )
+        scene_analysis_performed = False
 
-        # Use the latest available scene description.
+        if scheduled_for_analysis and groq_available:
+
+            try:
+                last_scene_description = analyzer.analyze(
+                    frame.image_path,
+                    frame.timestamp_seconds,
+                )
+                scene_analysis_performed = True
+
+            except RateLimitError:
+                # Stop making Groq requests for this video run.
+                groq_available = False
+                groq_status = "rate_limited"
+                groq_warning = (
+                    "Groq token quota exhausted. "
+                    "AI scene descriptions were disabled for "
+                    "the remaining frames."
+                )
+
+                last_scene_description = (
+                    "AI scene analysis unavailable: "
+                    "Groq rate limit reached."
+                )
+
+        # Do not reuse an old description after Groq fails.
         scene_description = last_scene_description
 
         # 5. Update object histories.
@@ -128,8 +163,7 @@ def analyze_video(
 
                 alerts_for_frame.append(alert)
 
-        # 7. Store every frame, including frames
-        # where Groq analysis was skipped.
+        # 7. Store every frame.
         frame_results.append({
             "frame_number": frame.frame_number,
             "timestamp_seconds": frame.timestamp_seconds,
@@ -165,4 +199,6 @@ def analyze_video(
             for item in frame_results
             for alert in item["alerts"]
         ],
+        "groq_status": groq_status,
+        "groq_warning": groq_warning,
     }
